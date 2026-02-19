@@ -3,15 +3,20 @@
 @tailwind utilities;
 
 body {
-  background: #f4f6f9;
-  color: #0f172a;
+  background: #f2f4f7;
+  color: #1f2937;
 }
 
 * {
   scroll-behavior: smooth;
 }
 
-.glass-card {
-  background: rgba(255, 255, 255, 0.9);
-  backdrop-filter: blur(12px);
+:root {
+  --ec-bg: #f2f4f7;
+  --ec-card: #ffffff;
+  --ec-border: #e5e7eb;
+  --ec-text: #1f2937;
+  --ec-muted: #6b7280;
+  --ec-accent: #1a73e8;
+  --ec-accent-2: #0f4dbf;
 }

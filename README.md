@@ -2,39 +2,91 @@
 
 Премиальный агрегатор компьютерного оборудования (price comparison).
 
-**Цель README** — дать проверенную и оптимизированную инструкцию запуска на Ubuntu 24.04.
+## Локальный запуск (Django + DRF + Postgres + Redis + Elasticsearch)
+
+1. Установить зависимости
+```
+python -m venv .venv
+.venv\Scripts\activate
+pip install -r backend/requirements.txt
+```
+
+2. Настроить `backend/.env`
+```
+POSTGRES_DSN=postgresql://cybernexus:cybernexus@localhost:5432/cybernexus
+REDIS_URL=redis://localhost:6379/0
+ELASTICSEARCH_URL=http://localhost:9200
+DJANGO_SECRET_KEY=change-me
+DJANGO_DEBUG=true
+DJANGO_ALLOWED_HOSTS=*
+```
+
+3. Миграции и сиды
+```
+python backend/manage.py migrate
+python backend/manage.py seed_categories
+python backend/manage.py import_ezber
+python backend/manage.py create_admin admin@cybernexus.local admin123
+```
+
+4. Запуск API
+```
+python backend/manage.py runserver 0.0.0.0:8000
+```
+
+5. Индексация Elasticsearch (по желанию)
+```
+python backend/manage.py search_index --rebuild
+```
+
+6. Frontend
+```
+cd frontend
+npm install
+set NEXT_PUBLIC_API_URL=http://localhost:8000/api
+npm run dev
+```
+
+Открыть: http://localhost:3000
 
 ---
 
-**Деплой на Ubuntu 24.04 (VPS/сервер)**
+## Деплой на Ubuntu 24.04 (VPS)
 
-1. Установить системные зависимости
+1. Системные зависимости
 ```bash
 sudo apt update
 sudo apt install -y git nginx postgresql redis-server curl
 sudo apt install -y python3.12 python3.12-venv python3-pip
 ```
 
-2. Установить Node.js 20
+2. Node.js 20
 ```bash
 curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
 sudo apt install -y nodejs
 ```
 
-3. Включить сервисы
+3. Elasticsearch (например, через Docker)
+```bash
+sudo apt install -y docker.io
+sudo systemctl enable --now docker
+sudo docker run -d --name es -p 9200:9200 -e "discovery.type=single-node" -e "xpack.security.enabled=false" elasticsearch:8.12.1
+```
+
+4. Включить сервисы
 ```bash
 sudo systemctl enable --now postgresql
 sudo systemctl enable --now redis-server
 ```
 
-4. Клонировать проект
+5. Клонировать проект
 ```bash
 mkdir -p /srv/t-s
 cd /srv/t-s
 git clone https://github.com/miscudi91/t-s.git .
 ```
 
-5. Создать пользователя для БД
+6. База данных
 ```bash
 sudo -u postgres psql
 ```
@@ -45,7 +97,7 @@ CREATE DATABASE cybernexus OWNER cybernexus;
 \q
 ```
 
-6. Backend: окружение и зависимости
+7. Backend: окружение и зависимости
 ```bash
 cd /srv/t-s
 python3.12 -m venv .venv
@@ -54,22 +106,27 @@ pip install --upgrade pip
 pip install -r backend/requirements.txt
 ```
 
-7. Backend: переменные окружения
+8. Backend: переменные окружения
 Создай файл `backend/.env`:
 ```
-POSTGRES_DSN=postgresql+asyncpg://cybernexus:cybernexus@localhost:5432/cybernexus
+POSTGRES_DSN=postgresql://cybernexus:cybernexus@localhost:5432/cybernexus
 REDIS_URL=redis://localhost:6379/0
-JWT_SECRET=change-me
+ELASTICSEARCH_URL=http://localhost:9200
+DJANGO_SECRET_KEY=change-me
+DJANGO_DEBUG=false
+DJANGO_ALLOWED_HOSTS=YOUR_DOMAIN,SERVER_IP
 ```
 
-8. Backend: инициализация и импорт данных
+9. Миграции + сиды
 ```bash
-python backend/scripts/init_db.py
-python backend/scripts/import_ezber.py
-python backend/scripts/create_admin.py admin@cybernexus.local admin123
+python backend/manage.py migrate
+python backend/manage.py seed_categories
+python backend/manage.py import_ezber
+python backend/manage.py create_admin admin@cybernexus.local admin123
+python backend/manage.py search_index --rebuild
 ```
 
-9. Frontend: установка и сборка
+10. Frontend сборка
 ```bash
 cd /srv/t-s/frontend
 npm install
@@ -79,7 +136,7 @@ npm install
 ```
 NEXT_PUBLIC_API_URL=https://YOUR_DOMAIN/api
 ```
-Если домена нет, можно указать `http://SERVER_IP/api`. При изменении этого значения требуется пересборка фронта.
+Если домена нет — `http://SERVER_IP/api`. После изменения требуется пересборка.
 
 Сборка:
 ```bash
@@ -88,9 +145,9 @@ npm run build
 
 ---
 
-**Systemd (автозапуск)**
+## Systemd (автозапуск)
 
-Перед созданием systemd сервисов замени `User=ubuntu` на своего SSH пользователя.
+Перед созданием сервисов замени `User=ubuntu` на своего SSH пользователя.
 
 1. API сервис `/etc/systemd/system/cybernexus-api.service`
 ```
@@ -102,7 +159,7 @@ After=network.target
 User=ubuntu
 WorkingDirectory=/srv/t-s
 EnvironmentFile=/srv/t-s/backend/.env
-ExecStart=/srv/t-s/.venv/bin/uvicorn app.main:app --app-dir /srv/t-s/backend --host 127.0.0.1 --port 8000 --proxy-headers
+ExecStart=/srv/t-s/.venv/bin/gunicorn config.wsgi:application --chdir /srv/t-s/backend --bind 127.0.0.1:8000 --workers 3 --timeout 120
 Restart=always
 
 [Install]
@@ -127,24 +184,35 @@ Restart=always
 WantedBy=multi-user.target
 ```
 
-3. Запуск сервисов
-```bash
-sudo systemctl daemon-reload
-sudo systemctl enable cybernexus-api cybernexus-web
-sudo systemctl start cybernexus-api cybernexus-web
+3. Celery worker `/etc/systemd/system/cybernexus-celery.service`
+```
+[Unit]
+Description=CyberNexus Celery Worker
+After=network.target
+
+[Service]
+User=ubuntu
+WorkingDirectory=/srv/t-s
+EnvironmentFile=/srv/t-s/backend/.env
+ExecStart=/srv/t-s/.venv/bin/celery -A config worker -l info
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
 ```
 
-Проверка:
+4. Запуск сервисов
 ```bash
-sudo systemctl status cybernexus-api
-sudo systemctl status cybernexus-web
+sudo systemctl daemon-reload
+sudo systemctl enable cybernexus-api cybernexus-web cybernexus-celery
+sudo systemctl start cybernexus-api cybernexus-web cybernexus-celery
 ```
 
 ---
 
-**Nginx (reverse proxy)**
+## Nginx (reverse proxy)
 
-1. Конфиг `/etc/nginx/sites-available/cybernexus`
+`/etc/nginx/sites-available/cybernexus`
 ```
 server {
     listen 80;
@@ -167,9 +235,8 @@ server {
     }
 }
 ```
-Если домена нет, используй `server_name _;` и заходи по IP.
 
-2. Включить сайт
+Активировать:
 ```bash
 sudo ln -s /etc/nginx/sites-available/cybernexus /etc/nginx/sites-enabled/
 sudo nginx -t
@@ -178,34 +245,6 @@ sudo systemctl reload nginx
 
 ---
 
-**SSL (рекомендуется)**
-```bash
-sudo apt install -y certbot python3-certbot-nginx
-sudo certbot --nginx -d YOUR_DOMAIN
-```
-
----
-
-**Проверка**
-- Сайт: `https://YOUR_DOMAIN`
-- API: `https://YOUR_DOMAIN/api`
-
----
-
-**Обновление проекта**
-```bash
-cd /srv/t-s
-git pull
-source .venv/bin/activate
-pip install -r backend/requirements.txt
-cd frontend
-npm install
-npm run build
-sudo systemctl restart cybernexus-api cybernexus-web
-```
-
----
-
-**Демо-аккаунты**
+## Демо-аккаунты
 - admin: `admin@cybernexus.local` / `admin123`
 - vendor: `ezber@shop.local` / `shop123`

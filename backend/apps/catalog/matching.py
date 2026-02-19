@@ -1,7 +1,7 @@
 import re
 from rapidfuzz import fuzz
 
-from app.catalog import BRANDS, LEAF_CATEGORIES, DEFAULT_CATEGORY_ID
+from .catalog_data import BRANDS, MATCH_RULES, DEFAULT_CATEGORY_SLUG
 
 
 COLOR_WORDS = [
@@ -18,21 +18,21 @@ MARKETING_WORDS = [
 def normalize_title(title: str) -> str:
     value = title.lower()
     for word in COLOR_WORDS + MARKETING_WORDS:
-        value = re.sub(rf"\\b{re.escape(word)}\\b", "", value)
-    value = re.sub(r"[()\\[\\]{}]", " ", value)
-    value = re.sub(r"[^a-z0-9а-яё\\s\\-]", " ", value)
-    value = re.sub(r"\\s+", " ", value).strip()
+        value = re.sub(rf"\b{re.escape(word)}\b", "", value)
+    value = re.sub(r"[()\[\]{}]", " ", value)
+    value = re.sub(r"[^a-z0-9а-яё\s\-]", " ", value)
+    value = re.sub(r"\s+", " ", value).strip()
     return value
 
 
 def extract_model(title: str) -> str | None:
     patterns = [
-        r"rtx\\s?\\d{3,4}",
-        r"gtx\\s?\\d{3,4}",
-        r"rx\\s?\\d{3,4}",
-        r"i\\d{3,5}",
-        r"sm\\-?a\\d+",
-        r"ryzen\\s?\\d\\s?\\d{3,4}x?3?d?",
+        r"rtx\s?\d{3,4}",
+        r"gtx\s?\d{3,4}",
+        r"rx\s?\d{3,4}",
+        r"i\d{3,5}",
+        r"sm\-?a\d+",
+        r"ryzen\s?\d\s?\d{3,4}x?3?d?",
     ]
     value = normalize_title(title)
     for pattern in patterns:
@@ -50,13 +50,13 @@ def detect_brand(title: str) -> str | None:
     return None
 
 
-def detect_category(title: str) -> int:
+def detect_category_slug(title: str) -> str:
     value = title.lower()
-    for cat in LEAF_CATEGORIES:
-        for rx in cat["match"]:
+    for slug, rules in MATCH_RULES.items():
+        for rx in rules:
             if re.search(rx, value):
-                return cat["id"]
-    return DEFAULT_CATEGORY_ID
+                return slug
+    return DEFAULT_CATEGORY_SLUG
 
 
 def match_product(title: str, candidates: list[dict]) -> dict | None:

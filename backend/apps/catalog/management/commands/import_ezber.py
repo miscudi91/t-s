@@ -1,12 +1,11 @@
-import asyncio
 import json
 from pathlib import Path
-from sqlalchemy import select
 
-from app.db import SessionLocal
-from app.models import Shop, Product, Offer
-from app.matching import match_product, detect_brand, extract_model, detect_category
-from app.core.security import hash_password
+from django.contrib.auth import get_user_model
+from django.core.management.base import BaseCommand
+
+from apps.catalog.models import Shop, Product, Offer, Category
+from apps.catalog.matching import match_product, detect_brand, extract_model, detect_category_slug
 
 
 def parse_price(value: str) -> float:
@@ -29,23 +28,24 @@ def normalize_images(item: dict) -> list[str]:
     return image_urls
 
 
-async def main():
-    data = json.loads(Path("products_ezber.json").read_text(encoding="utf-8"))
-    async with SessionLocal() as session:
-        result = await session.execute(select(Shop).where(Shop.email == "ezber@shop.local"))
-        shop = result.scalar_one_or_none()
-        if not shop:
-            shop = Shop(name="Ezber", email="ezber@shop.local", password_hash=hash_password("shop123"), status="active")
-            session.add(shop)
-            await session.commit()
-            await session.refresh(shop)
+class Command(BaseCommand):
+    help = "Import products from products_ezber.json"
 
-        result = await session.execute(select(Product))
-        products = result.scalars().all()
-        candidates = [
-            {"id": p.id, "title": p.title, "brand": p.brand, "model": p.model}
-            for p in products
-        ]
+    def handle(self, *args, **options):
+        data = json.loads(Path("products_ezber.json").read_text(encoding="utf-8"))
+        User = get_user_model()
+
+        user, _ = User.objects.get_or_create(
+            username="ezber@shop.local",
+            defaults={"email": "ezber@shop.local"},
+        )
+        if not user.has_usable_password():
+            user.set_password("shop123")
+            user.save()
+
+        shop, _ = Shop.objects.get_or_create(user=user, defaults={"name": "Ezber", "status": "active"})
+
+        candidates = list(Product.objects.values("id", "title", "brand", "model"))
 
         for item in data:
             title = item.get("name") or "Без названия"
@@ -54,40 +54,35 @@ async def main():
             in_stock = True if item.get("stock_status") is None else bool(item.get("stock_status"))
             brand = detect_brand(title)
             model = extract_model(title)
-            category_id = detect_category(title)
+            category_slug = detect_category_slug(title)
+            category = Category.objects.filter(slug=category_slug).first()
+            if not category:
+                category = Category.objects.filter(slug="other").first()
+
             match = match_product(title, candidates)
-            image_urls = normalize_images(item)
             if match:
                 product_id = match["id"]
             else:
-                product = Product(
+                product = Product.objects.create(
                     title=title,
                     brand=brand,
                     model=model,
-                    category_id=category_id,
+                    category=category,
                     specs={
                         "description": item.get("description"),
-                        "images": image_urls,
+                        "images": normalize_images(item),
                         "vendor": item.get("site"),
                     },
                 )
-                session.add(product)
-                await session.commit()
-                await session.refresh(product)
                 product_id = product.id
                 candidates.append({"id": product.id, "title": product.title, "brand": product.brand, "model": product.model})
 
-            offer = Offer(
+            Offer.objects.create(
                 product_id=product_id,
-                shop_id=shop.id,
+                shop=shop,
                 price=price,
                 in_stock=in_stock,
                 url=url,
             )
-            session.add(offer)
 
-        await session.commit()
-
-
-if __name__ == "__main__":
-    asyncio.run(main())
+        self.stdout.write(self.style.SUCCESS("Import completed"))
